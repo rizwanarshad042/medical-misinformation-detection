@@ -77,6 +77,47 @@ def build_model(model_type, vocab_size, num_classes):
     raise ValueError("model_type must be CNN or RNN")
 
 
+def find_biobert_assets():
+    model_dir = os.path.join("models", "biobert_final")
+    if os.path.isdir(model_dir):
+        return model_dir
+    return None
+
+
+@st.cache_resource
+def load_biobert(model_dir):
+    if not model_dir:
+        return None
+
+    try:
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    except ImportError:
+        return None
+
+    device = get_device()
+    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    model = AutoModelForSequenceClassification.from_pretrained(model_dir).to(device)
+    model.eval()
+    return {"tokenizer": tokenizer, "model": model, "device": device}
+
+
+def predict_biobert_probs(asset, statement):
+    tokenizer = asset["tokenizer"]
+    model = asset["model"]
+    device = asset["device"]
+    inputs = tokenizer(
+        statement,
+        truncation=True,
+        padding=True,
+        max_length=256,
+        return_tensors="pt",
+    )
+    inputs = {key: value.to(device) for key, value in inputs.items()}
+    with torch.no_grad():
+        logits = model(**inputs).logits
+        return torch.softmax(logits, dim=1).cpu().numpy()[0]
+
+
 @st.cache_resource
 def load_models_and_assets():
     device = get_device()
@@ -95,6 +136,9 @@ def load_models_and_assets():
     rnn_model.load_state_dict(rnn_state)
     rnn_model.eval()
 
+    biobert_dir = find_biobert_assets()
+    biobert_asset = load_biobert(biobert_dir)
+
     return {
         "device": device,
         "vocab": vocab,
@@ -104,6 +148,8 @@ def load_models_and_assets():
         "rnn_model": rnn_model,
         "cnn_model_path": cnn_model_path,
         "rnn_model_path": rnn_model_path,
+        "biobert_asset": biobert_asset,
+        "biobert_dir": biobert_dir,
     }
 
 
@@ -112,19 +158,32 @@ def load_report_assets():
     with open(metrics_path, "r", encoding="utf-8") as handle:
         metrics = json.load(handle)
 
+    biobert_metrics = {}
+    try:
+        biobert_metrics_path = find_file("biobert_metrics.json")
+        with open(biobert_metrics_path, "r", encoding="utf-8") as handle:
+            biobert_metrics = json.load(handle)
+    except FileNotFoundError:
+        pass
+
     assets = {
         "metrics": metrics,
+        "biobert_metrics": biobert_metrics,
         "cnn_training_history": None,
         "rnn_training_history": None,
+        "biobert_training_history": None,
         "cnn_confusion_matrix": None,
         "rnn_confusion_matrix": None,
+        "biobert_confusion_matrix": None,
     }
 
     optional_files = {
         "cnn_training_history": "cnn_training_history.png",
         "rnn_training_history": "rnn_training_history.png",
+        "biobert_training_history": "biobert_training_history.png",
         "cnn_confusion_matrix": "cnn_confusion_matrix.png",
         "rnn_confusion_matrix": "rnn_confusion_matrix.png",
+        "biobert_confusion_matrix": "biobert_confusion_matrix.png",
     }
 
     for key, filename in optional_files.items():
@@ -167,7 +226,7 @@ def artifact_available(filename):
 
 def render_sidebar():
     st.sidebar.title("Medical AI Console")
-    st.sidebar.caption("CNN + RNN credibility checker")
+    st.sidebar.caption("CNN + RNN + BioBERT credibility checker")
 
     if "page" not in st.session_state:
         st.session_state.page = "Classifier"
@@ -183,7 +242,7 @@ def render_sidebar():
 
 def render_classification_page():
     st.title("Medical Misinformation Detection")
-    st.caption("CNN + RNN ensemble prediction with per-label confidence scores")
+    st.caption("CNN + RNN + BioBERT prediction with per-label confidence scores")
 
     try:
         assets = load_models_and_assets()
@@ -198,6 +257,10 @@ def render_classification_page():
     with st.expander("Loaded artifacts"):
         st.write(f"CNN model: {assets['cnn_model_path']}")
         st.write(f"RNN model: {assets['rnn_model_path']}")
+        if assets["biobert_dir"]:
+            st.write(f"BioBERT model: {assets['biobert_dir']}")
+        else:
+            st.caption("BioBERT not trained yet; the app is using CNN and RNN.")
 
     statement = st.text_area(
         "Enter a medical statement",
@@ -228,13 +291,19 @@ def render_classification_page():
             device,
         )
 
-        final_probs = (cnn_probs + rnn_probs) / 2.0
+        model_probs = [cnn_probs, rnn_probs]
+        biobert_probs = None
+        if assets["biobert_asset"]:
+            biobert_probs = predict_biobert_probs(assets["biobert_asset"], statement)
+            model_probs.append(biobert_probs)
+        final_probs = np.mean(model_probs, axis=0)
 
         cnn_idx = int(np.argmax(cnn_probs))
         rnn_idx = int(np.argmax(rnn_probs))
         final_idx = int(np.argmax(final_probs))
 
-        c1, c2, c3 = st.columns(3)
+        column_count = 3 if biobert_probs is not None else 3
+        c1, c2, c3 = st.columns(column_count)
         with c1:
             st.subheader("CNN")
             st.success(f"{labels[cnn_idx]} ({cnn_probs[cnn_idx]:.4f})")
@@ -245,13 +314,25 @@ def render_classification_page():
             st.subheader("Final")
             st.success(f"{labels[final_idx]} ({final_probs[final_idx]:.4f})")
 
+        if biobert_probs is not None:
+            biobert_idx = int(np.argmax(biobert_probs))
+            st.success(f"BioBERT: {labels[biobert_idx]} ({biobert_probs[biobert_idx]:.4f})")
+
         st.markdown("### Confidence By Label")
-        t1, t2, t3 = st.tabs(["CNN", "RNN", "Final (Avg)"])
+        tab_names = ["CNN", "RNN"]
+        if biobert_probs is not None:
+            tab_names.append("BioBERT")
+        tab_names.append("Final (Avg)")
+        tabs = st.tabs(tab_names)
+        t1, t2 = tabs[0], tabs[1]
         with t1:
             st.dataframe(probs_to_table(labels, cnn_probs, "cnn"), use_container_width=True)
         with t2:
             st.dataframe(probs_to_table(labels, rnn_probs, "rnn"), use_container_width=True)
-        with t3:
+        if biobert_probs is not None:
+            with tabs[2]:
+                st.dataframe(probs_to_table(labels, biobert_probs, "biobert"), use_container_width=True)
+        with tabs[-1]:
             st.dataframe(probs_to_table(labels, final_probs, "final"), use_container_width=True)
 
         st.markdown("### AI Explanation")
@@ -303,6 +384,7 @@ def render_report_page():
     metrics = report_assets["metrics"]
     cnn_metrics = metrics.get("CNN", {})
     rnn_metrics = metrics.get("RNN", {})
+    biobert_metrics = report_assets["biobert_metrics"]
 
     st.subheader("Core Metrics")
     c1, c2, c3, c4 = st.columns(4)
@@ -336,6 +418,19 @@ def render_report_page():
     ]
     st.dataframe(pd.DataFrame(details_rows), use_container_width=True)
 
+    if biobert_metrics:
+        st.subheader("BioBERT Metrics")
+        st.dataframe(
+            pd.DataFrame([{
+                "model": "BioBERT",
+                "accuracy": biobert_metrics.get("accuracy", 0.0),
+                "precision_macro": biobert_metrics.get("precision_macro", 0.0),
+                "recall_macro": biobert_metrics.get("recall_macro", 0.0),
+                "f1_macro": biobert_metrics.get("f1_macro", 0.0),
+            }]),
+            use_container_width=True,
+        )
+
     st.subheader("Training Curves")
     tc1, tc2 = st.columns(2)
     with tc1:
@@ -351,6 +446,10 @@ def render_report_page():
         else:
             st.warning("rnn_training_history.png not found")
 
+    if report_assets["biobert_training_history"]:
+        st.markdown("**BioBERT Loss/Accuracy**")
+        st.image(report_assets["biobert_training_history"], use_container_width=True)
+
     st.subheader("Confusion Matrices")
     cm1, cm2 = st.columns(2)
     with cm1:
@@ -365,6 +464,10 @@ def render_report_page():
             st.image(report_assets["rnn_confusion_matrix"], use_container_width=True)
         else:
             st.warning("rnn_confusion_matrix.png not found")
+
+    if report_assets["biobert_confusion_matrix"]:
+        st.markdown("**BioBERT Confusion Matrix**")
+        st.image(report_assets["biobert_confusion_matrix"], use_container_width=True)
 
     with st.expander("Raw Metrics JSON"):
         st.json(metrics)

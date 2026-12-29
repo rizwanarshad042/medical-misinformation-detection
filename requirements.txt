@@ -1,0 +1,11 @@
+torch>=2.0
+transformers>=4.40
+accelerate>=0.30
+numpy
+pandas
+streamlit
+scikit-learn
+matplotlib
+seaborn
+requests
+beautifulsoup4

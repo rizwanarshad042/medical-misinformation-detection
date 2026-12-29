@@ -1,11 +1,12 @@
 # Medical Misinformation Detection
 
-A PyTorch and Streamlit application that classifies medical statements as **credible**, **misleading**, or **false**. The system compares predictions from CNN and bidirectional RNN models and can generate an optional Groq-powered explanation.
+A PyTorch and Streamlit application that classifies medical statements as **credible**, **misleading**, or **false**. The system supports CNN and bidirectional RNN models plus a BioBERT transformer and can generate a Groq-powered explanation.
 
 ## Features
 
 - Text classification with separate CNN and RNN models
-- Averaged ensemble confidence scores across both models
+- **BioBERT** transformer fine-tuning and inference
+- Averaged ensemble confidence scores across available CNN, RNN, and BioBERT models
 - Streamlit classifier interface
 - Training-report page with metrics and visualizations
 - Medical-content filtering and dataset-labeling utilities
@@ -41,12 +42,26 @@ The included model artifacts report the following test metrics:
 
 The app uses both models and averages their class probabilities for the final prediction.
 
+## BioBERT Transformer
+
+BioBERT support is implemented with `dmis-lab/biobert-v1.1`. The training pipeline:
+
+- Loads the processed three-class medical dataset
+- Performs a 70/15/15 train/validation/test split
+- Fine-tunes BioBERT with Hugging Face Transformers
+- Saves the tokenizer and trained model to `models/biobert_final/`
+- Writes metrics to `models/biobert_metrics.json`
+- Generates training-history and confusion-matrix images
+
+BioBERT has not been trained in the repository, so no BioBERT accuracy or screenshot is reported yet.
+
 ## Project Structure
 
 ```text
 medical-misinformation-detection/
 ├── streamlit_app.py              # Streamlit interface
 ├── train_kaggle_rnn_cnn.py       # Model architectures and training pipeline
+├── train_biobert.py              # BioBERT fine-tuning pipeline
 ├── process_and_label_data.py     # Dataset collection, filtering, and labeling
 ├── data_downloader.py            # External dataset downloader
 ├── api_keys.py                   # Local API key configuration
@@ -76,11 +91,13 @@ medical-misinformation-detection/
 - Seaborn
 - Requests
 - Beautiful Soup
+- Hugging Face Transformers
+- Accelerate
 
 Install the main packages with:
 
 ```powershell
-pip install torch numpy pandas streamlit scikit-learn matplotlib seaborn requests beautifulsoup4
+pip install -r requirements.txt
 ```
 
 ## Configuration
@@ -131,6 +148,22 @@ For a full data refresh:
 python data_downloader.py
 python process_and_label_data.py
 python train_kaggle_rnn_cnn.py
+```
+
+## Train BioBERT
+
+BioBERT training is available as a separate command and requires the dependencies in `requirements.txt`:
+
+```powershell
+python train_biobert.py
+```
+
+Useful options:
+
+```powershell
+python train_biobert.py --epochs 3 --batch-size 16 --max-length 256 --learning-rate 2e-5
+python train_biobert.py --max-samples 10000
+python train_biobert.py --model-name dmis-lab/biobert-v1.1 --output-dir models/biobert_final
 ```
 
 ## Labels
